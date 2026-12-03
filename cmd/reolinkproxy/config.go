@@ -87,8 +87,8 @@ type CameraConfig struct {
 	IdleTimeout    time.Duration `yaml:"idle_timeout"`
 	BatteryCamera  bool          `yaml:"battery_camera"`
 	// PTZRelativeMsPerUnit calibrates the emulated ONVIF RelativeMove: burst
-	// duration in ms for a full-range (1.0) translation. Hardware varies —
-	// tune per camera. Default 1000.
+	// duration in ms for a 1.0 FOV translation (frame edge to centre). Hardware
+	// varies — tune per camera. Default 100.
 	PTZRelativeMsPerUnit int `yaml:"ptz_relative_ms_per_unit"`
 	// PacerLatencyMs overrides the server pacer latency for this camera:
 	// "200" for all its streams, or per stream "sub:200" / "main:1500,sub:200".

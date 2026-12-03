@@ -11,7 +11,7 @@ It is aimed at battery Reolink cameras and other models that do not expose nativ
 * Transcodes Reolink ADPCM audio to PCMA and passes AAC through.
 * Exposes ONVIF `Device`, `Media`, `PTZ`, `Events`, `Imaging`, `Analytics`, `Recording`, and `Search` services with WS-Security auth support.
 * JPEG snapshots straight from the camera at `http://<host>:8002/api/snapshot/<rtsp path>` (also advertised via ONVIF `GetSnapshotUri`; protected by Basic auth when ONVIF credentials are set). Note: on battery cameras a snapshot wakes the camera.
-* ONVIF PTZ: continuous move, stop, preset recall, absolute zoom, and emulated `RelativeMove` (enables Frigate autotracking; calibrate with `REOLINK_CAMERA_<n>_PTZ_RELATIVE_MS_PER_UNIT`, default 1000ms for a full-range move).
+* ONVIF PTZ: continuous move, stop, preset recall, absolute zoom, and emulated `RelativeMove` (enables Frigate autotracking; calibrate with `REOLINK_CAMERA_<n>_PTZ_RELATIVE_MS_PER_UNIT`, default 100ms per 1.0 FOV translation, i.e. frame edge to centre).
 * ONVIF events (pull-point and push/webhook subscriptions): motion plus AI detections (person, vehicle, pet, visitor) on Reolink-native topics for Home Assistant and NVRs.
 * ONVIF imaging: brightness/saturation/contrast/sharpness read and write.
 * ONVIF recording search: lists SD-card clips per camera (FindRecordings/FindEvents); replay streaming over ONVIF is not implemented yet.
