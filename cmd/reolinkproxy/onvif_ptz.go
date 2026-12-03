@@ -22,13 +22,16 @@ import (
 // validate against the schema.
 
 const (
-	ptzVelocityGenericSpace    = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"
-	ptzTranslationGenericSpace = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"
-	ptzZoomPositionSpace       = "http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"
+	ptzVelocityGenericSpace = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"
+	// Frigate autotracking only accepts relative moves in the FOV space: ±1 is
+	// the frame edge, i.e. a move that re-centres an object there (half the FOV).
+	ptzTranslationFovSpace = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov"
+	ptzZoomPositionSpace   = "http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"
 
 	// Baichuan has no relative-move primitive, so RelativeMove is emulated as
 	// a timed continuous move: |translation| * ptzDefaultRelativeMsPerUnit.
-	ptzDefaultRelativeMsPerUnit = 1000
+	// 100ms per unit (half the FOV) is what an E1 needed not to overshoot (issue #41).
+	ptzDefaultRelativeMsPerUnit = 100
 	ptzRelativeMinBurst         = 50 * time.Millisecond
 	ptzRelativeMaxBurst         = 10 * time.Second
 )
@@ -174,7 +177,7 @@ func ptzConfigurationXML(tag string, cameraName string) string {
 	configToken, nodeToken := onvifPTZTokens(cameraName)
 	return fmt.Sprintf(
 		`<%s token="%s"><tt:Name>%s</tt:Name><tt:UseCount>1</tt:UseCount><tt:NodeToken>%s</tt:NodeToken><tt:DefaultAbsoluteZoomPositionSpace>%s</tt:DefaultAbsoluteZoomPositionSpace><tt:DefaultRelativePanTiltTranslationSpace>%s</tt:DefaultRelativePanTiltTranslationSpace><tt:DefaultContinuousPanTiltVelocitySpace>%s</tt:DefaultContinuousPanTiltVelocitySpace><tt:DefaultPTZTimeout>PT5S</tt:DefaultPTZTimeout></%s>`,
-		tag, xmlEscape(configToken), xmlEscape(configToken), xmlEscape(nodeToken), ptzZoomPositionSpace, ptzTranslationGenericSpace, ptzVelocityGenericSpace, tag,
+		tag, xmlEscape(configToken), xmlEscape(configToken), xmlEscape(nodeToken), ptzZoomPositionSpace, ptzTranslationFovSpace, ptzVelocityGenericSpace, tag,
 	)
 }
 
@@ -185,7 +188,7 @@ func ptzSpacesXML() string {
 	return `<tt:AbsoluteZoomPositionSpace><tt:URI>` + ptzZoomPositionSpace + `</tt:URI>` +
 		`<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>` +
 		`</tt:AbsoluteZoomPositionSpace>` +
-		`<tt:RelativePanTiltTranslationSpace><tt:URI>` + ptzTranslationGenericSpace + `</tt:URI>` +
+		`<tt:RelativePanTiltTranslationSpace><tt:URI>` + ptzTranslationFovSpace + `</tt:URI>` +
 		`<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>` +
 		`<tt:YRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:YRange>` +
 		`</tt:RelativePanTiltTranslationSpace>` +
@@ -256,14 +259,16 @@ func (s *onvifServer) ptzNodeResponse(body string) string {
 
 // ptzStatusResponse: tt:PTZStatus requires UtcTime (last element in sequence).
 // MoveStatus reflects the emulated relative-move tracker so autotracking
-// clients can poll for move completion.
+// clients can poll for move completion. Baichuan reports no pan/tilt position,
+// but Frigate seeds its RelativeMove request from Position.PanTilt and disables
+// relative movement without it, so a placeholder 0,0 is reported.
 func (s *onvifServer) ptzStatusResponse(body string) string {
 	panTilt := "IDLE"
 	if meta := s.metaForPTZRequest(body); meta != nil && s.ptzMoves.moving(meta.cameraName) {
 		panTilt = "MOVING"
 	}
 	return fmt.Sprintf(
-		`<tptz:GetStatusResponse><tptz:PTZStatus><tt:MoveStatus><tt:PanTilt>%s</tt:PanTilt><tt:Zoom>IDLE</tt:Zoom></tt:MoveStatus><tt:UtcTime>%s</tt:UtcTime></tptz:PTZStatus></tptz:GetStatusResponse>`,
+		`<tptz:GetStatusResponse><tptz:PTZStatus><tt:Position><tt:PanTilt x="0" y="0"/></tt:Position><tt:MoveStatus><tt:PanTilt>%s</tt:PanTilt><tt:Zoom>IDLE</tt:Zoom></tt:MoveStatus><tt:UtcTime>%s</tt:UtcTime></tptz:PTZStatus></tptz:GetStatusResponse>`,
 		panTilt,
 		time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	)
