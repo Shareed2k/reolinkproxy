@@ -56,6 +56,14 @@ func TestExtractPanTiltVelocity(t *testing.T) {
 		t.Fatalf("extractPanTiltVelocity() = (%v, %v), want (0.5, -0.25)", x, y)
 	}
 
+	// Frigate autotracking RelativeMove: FOV space attribute, Speed after Translation.
+	rel := `<ns0:RelativeMove xmlns:ns0="http://www.onvif.org/ver20/ptz/wsdl"><ns0:ProfileToken>cam_main</ns0:ProfileToken>` +
+		`<ns0:Translation><ns1:PanTilt xmlns:ns1="http://www.onvif.org/ver10/schema" x="-0.4" y="0.1" space="` + ptzTranslationFovSpace + `"/></ns0:Translation>` +
+		`<ns0:Speed><ns1:PanTilt xmlns:ns1="http://www.onvif.org/ver10/schema" x="1" y="1"/></ns0:Speed></ns0:RelativeMove>`
+	if x, y, ok := extractPanTiltVelocity(rel); !ok || x != -0.4 || y != 0.1 {
+		t.Fatalf("extractPanTiltVelocity(RelativeMove) = (%v, %v, %v), want (-0.4, 0.1, true)", x, y, ok)
+	}
+
 	if _, _, ok := extractPanTiltVelocity("<Stop/>"); ok {
 		t.Fatal("extractPanTiltVelocity() on body without PanTilt: ok = true, want false")
 	}
@@ -123,7 +131,7 @@ func TestHandlePTZStaticResponses(t *testing.T) {
 			action:     "GetStatus",
 			body:       "<GetStatus><ProfileToken>front_main</ProfileToken></GetStatus>",
 			wantStatus: http.StatusOK,
-			wantSubstr: []string{`<tt:PanTilt>IDLE</tt:PanTilt>`, `<tt:UtcTime>`},
+			wantSubstr: []string{`<tptz:PTZStatus><tt:Position><tt:PanTilt x="0" y="0"/></tt:Position><tt:MoveStatus><tt:PanTilt>IDLE</tt:PanTilt>`, `<tt:UtcTime>`},
 		},
 		{
 			name:       "ContinuousMove without device faults",
@@ -262,7 +270,7 @@ func TestPTZSpacesAdvertiseRelativeAndZoom(t *testing.T) {
 
 	rec := doPTZ(t, newPTZTestServer(), "GetConfigurationOptions", "<GetConfigurationOptions/>")
 	body := rec.Body.String()
-	for _, want := range []string{"RelativePanTiltTranslationSpace", "AbsoluteZoomPositionSpace", "TranslationGenericSpace"} {
+	for _, want := range []string{"RelativePanTiltTranslationSpace", "AbsoluteZoomPositionSpace", "TranslationSpaceFov"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("options missing %q:\n%s", want, body)
 		}
