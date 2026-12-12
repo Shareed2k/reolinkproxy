@@ -16,6 +16,7 @@ type pacedFrame struct {
 	pkts     []*rtp.Packet
 	media    *description.Media
 	duration time.Duration
+	keyframe bool
 	// ntp is the wall-clock time of the frame's media timestamp, used for
 	// RTCP Sender Reports (RTP<->NTP mapping). Zero means unknown.
 	ntp time.Time
@@ -144,10 +145,8 @@ func (p *mediaPacer) run(ctx context.Context) {
 			}
 		}
 
-		for _, pkt := range item.pkts {
-			if p.handler != nil && item.media != nil && pkt != nil {
-				p.handler.writePacket(item.media, pkt, item.ntp)
-			}
+		if p.handler != nil && item.media != nil && len(item.pkts) != 0 {
+			p.handler.writeFrame(item)
 		}
 
 		// Schedule absolutely from target, not time.Now(), so scheduler

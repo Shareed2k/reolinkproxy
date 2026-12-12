@@ -26,6 +26,7 @@ func TestLoadCamerasFromEntries(t *testing.T) {
 		"REOLINK_CAMERA_0_PAUSE_TIMEOUT=3s",
 		"REOLINK_CAMERA_0_IDLE_DISCONNECT=true",
 		"REOLINK_CAMERA_0_IDLE_TIMEOUT=45s",
+		"REOLINK_CAMERA_0_STARTUP_GOP_CACHE=true",
 		"UNRELATED_KEY=value",
 	})
 	if err != nil {
@@ -72,6 +73,9 @@ func TestLoadCamerasFromEntries(t *testing.T) {
 	if cameras[0].IdleTimeout != 45*time.Second {
 		t.Fatalf("unexpected first camera idle timeout: %v", cameras[0].IdleTimeout)
 	}
+	if !cameras[0].StartupGOPCache {
+		t.Fatal("expected first camera startup_gop_cache to be true")
+	}
 
 	if cameras[1].Name != "garage" {
 		t.Fatalf("unexpected second camera name: %q", cameras[1].Name)
@@ -87,6 +91,9 @@ func TestLoadCamerasFromEntries(t *testing.T) {
 	}
 	if cameras[1].TalkEncoder != "internal" {
 		t.Fatalf("unexpected second camera default talk encoder: %q", cameras[1].TalkEncoder)
+	}
+	if cameras[1].StartupGOPCache {
+		t.Fatal("expected startup_gop_cache to default to false")
 	}
 }
 

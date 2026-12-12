@@ -15,24 +15,25 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
-	"github.com/pion/rtp"
 	"github.com/shareed2k/reolinkproxy/pkg/codec"
 	"github.com/shareed2k/reolinkproxy/pkg/media"
 )
 
 type rtspServerHandler struct {
-	mu      sync.RWMutex
-	streams map[string]*rtspStreamHandler
-	talks   map[string]*rtspTalkPublisher
-	talkSDP map[string]*rtspTalkPublisher
-	server  *gortsplib.Server
+	mu       sync.RWMutex
+	streams  map[string]*rtspStreamHandler
+	talks    map[string]*rtspTalkPublisher
+	talkSDP  map[string]*rtspTalkPublisher
+	server   *gortsplib.Server
+	startups map[*gortsplib.ServerConn]*startupReplay
 }
 
 func newRTSPServerHandler() *rtspServerHandler {
 	return &rtspServerHandler{
-		streams: make(map[string]*rtspStreamHandler),
-		talks:   make(map[string]*rtspTalkPublisher),
-		talkSDP: make(map[string]*rtspTalkPublisher),
+		streams:  make(map[string]*rtspStreamHandler),
+		talks:    make(map[string]*rtspTalkPublisher),
+		talkSDP:  make(map[string]*rtspTalkPublisher),
+		startups: make(map[*gortsplib.ServerConn]*startupReplay),
 	}
 }
 
@@ -219,6 +220,7 @@ func (h *rtspServerHandler) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base
 		return &base.Response{StatusCode: base.StatusNotFound}, fmt.Errorf("rtsp play: no stream state for path %q", ctx.Path)
 	}
 
+	starting := !state.playing
 	if !state.playing {
 		log.Printf("RTSP Client PLAY: path=%s", ctx.Path)
 		state.stream.addClient(ctx.Session)
@@ -229,6 +231,10 @@ func (h *rtspServerHandler) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base
 		if err := talk.startBackChannel(ctx.Session, ctx.Path); err != nil {
 			log.Printf("talk %s backchannel unavailable for path %s: %v", talk.cameraName, ctx.Path, err)
 		}
+	}
+
+	if starting {
+		h.prepareStartup(ctx.Conn, ctx.Session, stream)
 	}
 
 	return &base.Response{StatusCode: base.StatusOK}, nil
@@ -290,6 +296,10 @@ type rtspStreamHandler struct {
 	clients map[*gortsplib.ServerSession]struct{}
 	extras  []*description.Media
 	mirrors []*rtspStreamHandler
+
+	publishMu       sync.Mutex
+	startup         startupCache
+	startupGOPCache bool
 }
 
 func newRTSPStreamHandler(path string) *rtspStreamHandler {
@@ -297,6 +307,24 @@ func newRTSPStreamHandler(path string) *rtspStreamHandler {
 		path:    strings.TrimPrefix(path, "/"),
 		readyCh: make(chan struct{}),
 		clients: make(map[*gortsplib.ServerSession]struct{}),
+	}
+}
+
+func (h *rtspStreamHandler) setStartupGOPCache(enabled bool) {
+	h.startupGOPCache = enabled
+}
+
+// clearStartupCache discards cached media when the stream pauses, so a stale
+// GOP is never replayed after the next resume.
+func (h *rtspStreamHandler) clearStartupCache() {
+	h.publishMu.Lock()
+	h.startup = startupCache{}
+	h.mu.RLock()
+	mirrors := h.mirrors
+	h.mu.RUnlock()
+	h.publishMu.Unlock()
+	for _, mirror := range mirrors {
+		mirror.clearStartupCache()
 	}
 }
 
@@ -433,22 +461,30 @@ func (h *rtspStreamHandler) setReady(medias ...*description.Media) error {
 	return nil
 }
 
-// writePacket delivers one RTP packet; a non-zero ntp carries the frame's
-// wall-clock time so gortsplib can emit honest RTCP Sender Reports.
-func (h *rtspStreamHandler) writePacket(media *description.Media, pkt *rtp.Packet, ntp time.Time) {
+// writeFrame keeps access units atomic with respect to a new viewer's replay.
+func (h *rtspStreamHandler) writeFrame(frame pacedFrame) {
+	h.publishMu.Lock()
+	if h.startupGOPCache {
+		h.startup.append(frame, time.Now())
+	}
 	h.mu.RLock()
 	stream := h.stream
-	mirrors := append([]*rtspStreamHandler(nil), h.mirrors...)
+	mirrors := h.mirrors
 	h.mu.RUnlock()
 	if stream != nil {
-		if ntp.IsZero() {
-			_ = stream.WritePacketRTP(media, pkt)
-		} else {
-			_ = stream.WritePacketRTPWithNTP(media, pkt, ntp)
+		for _, pkt := range frame.pkts {
+			// gortsplib rewrites SSRC. Keep the cached packet immutable.
+			out := *pkt
+			if frame.ntp.IsZero() {
+				_ = stream.WritePacketRTP(frame.media, &out)
+			} else {
+				_ = stream.WritePacketRTPWithNTP(frame.media, &out, frame.ntp)
+			}
 		}
 	}
+	h.publishMu.Unlock()
 	for _, mirror := range mirrors {
-		mirror.writePacket(media, pkt, ntp)
+		mirror.writeFrame(frame)
 	}
 }
 

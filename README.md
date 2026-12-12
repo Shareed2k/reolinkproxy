@@ -59,6 +59,7 @@ Supported camera fields:
 * `BATTERY_CAMERA`
 * `PTZ_RELATIVE_MS_PER_UNIT`
 * `PACER_LATENCY_MS`
+* `STARTUP_GOP_CACHE`
 
 Camera defaults:
 
@@ -70,6 +71,7 @@ Camera defaults:
 * `IDLE_TIMEOUT=30s`
 * `TALK_VOLUME=100`
 * `TALK_ENCODER=internal`
+* `STARTUP_GOP_CACHE=false`
 
 ### Connecting by UID (local LAN only)
 
@@ -114,6 +116,10 @@ Pause and lifecycle options:
 * `PAUSE_ON_MOTION=true` pauses RTSP packet publishing after motion has been inactive for `PAUSE_TIMEOUT`.
 * `IDLE_DISCONNECT=true` stops the underlying Baichuan preview session after the stream has been idle for `IDLE_TIMEOUT`.
 * `BATTERY_CAMERA=true` uses a much longer reconnect backoff for sleeping cameras. Set `IDLE_DISCONNECT=true` separately if you want idle preview sessions to stop.
+
+Start-up options:
+
+* `STARTUP_GOP_CACHE=true` replays the current GOP to a new viewer right after `PLAY`, so decoding starts without waiting for the camera's next keyframe. Off by default: replayed frames keep their original RTP timestamps, so timestamp-driven players start up to one GOP behind live for the rest of the session. The cache is discarded when the stream pauses; with `PAUSE_ON_CLIENT=true`, the first viewer after an idle pause resumes the stream and waits for the next keyframe, while viewers joining an already-running stream get the replay.
 
 Talkback options:
 
