@@ -247,6 +247,11 @@ environment:
 Values near zero minimize proxy-added latency but reintroduce upstream burst
 jitter, which can bother strict consumers (ffmpeg recording, Frigate VOD).
 
+The max lead also bounds the queue: when a frame has waited longer than that
+(a camera clock running faster than its nominal rate, or a delivery stall
+followed by a burst), the pacer sends the backlog without pacing until the wait
+is back at the initial latency, so latency does not grow while a stream stays up.
+
 To lower latency only where it matters, override it per camera or per stream
 with `REOLINK_CAMERA_<n>_PACER_LATENCY_MS`: `200` applies to all of that
 camera's streams, `sub:200` only to the sub stream (e.g. live view and

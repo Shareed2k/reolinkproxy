@@ -19,6 +19,8 @@ type pacedFrame struct {
 	// ntp is the wall-clock time of the frame's media timestamp, used for
 	// RTCP Sender Reports (RTP<->NTP mapping). Zero means unknown.
 	ntp time.Time
+	// queuedAt is set by enqueue; run uses it to detect a growing backlog.
+	queuedAt time.Time
 }
 
 // ntpFromMicros converts an unwrapped camera timestamp (already anchored to
@@ -74,6 +76,7 @@ type mediaPacer struct {
 // enqueue sends a paced frame to the pacer goroutine. If the channel is full,
 // the frame is dropped and overflow is logged at most once per minute.
 func (p *mediaPacer) enqueue(item pacedFrame) {
+	item.queuedAt = time.Now()
 	select {
 	case p.ch <- item:
 	default:
@@ -100,6 +103,7 @@ func (p *mediaPacer) warnOverflowOnce() {
 // packet to the handler and advances the cursor by item.duration.
 func (p *mediaPacer) run(ctx context.Context) {
 	var nextEmitAt time.Time
+	draining := false
 
 	for {
 		var item pacedFrame
@@ -115,12 +119,26 @@ func (p *mediaPacer) run(ctx context.Context) {
 
 		now := time.Now()
 
+		// A source clocked faster than its nominal frame durations (e.g. a
+		// doorbell's audio ADC, #30) fills the queue while the cursor keeps
+		// tracking now, so the re-anchors below never see it. A frame that
+		// waited longer than maxLead starts a drain: emit without pacing until
+		// the wait is back within initialLatency (or the queue is empty).
+		if wait := now.Sub(item.queuedAt); wait > p.maxLead {
+			draining = true
+		} else if wait <= p.initialLatency || len(p.ch) == 0 {
+			draining = false
+		}
+
 		// Re-anchor:
+		// 0. Draining a backlog → emit now.
 		// 1. Cursor too far in the future → snap to now (burst / startup).
 		// 2. Cursor in the past → snap to now only when snapOnPast (audio).
 		//    Otherwise keep the past target so we burst-drain (video slope).
 		var target time.Time
 		switch {
+		case draining:
+			target = now
 		case !nextEmitAt.IsZero() && nextEmitAt.After(now.Add(p.maxLead)):
 			target = now
 		case !nextEmitAt.IsZero() && p.snapOnPast && nextEmitAt.Before(now):

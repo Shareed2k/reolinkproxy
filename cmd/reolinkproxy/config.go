@@ -41,7 +41,8 @@ type ServerConfig struct {
 	// the first packet is sent). Default 500ms.
 	AudioPacerInitialLatencyMs int `yaml:"audio_pacer_initial_latency_ms"`
 	// AudioPacerMaxLeadMs caps how far ahead of wall clock the audio pacer cursor may run;
-	// if exceeded, the cursor is reset to now. Default 2s.
+	// if exceeded, the cursor is reset to now. A frame queued longer than this drains the
+	// backlog back to the initial latency. Default 2s.
 	AudioPacerMaxLeadMs int `yaml:"audio_pacer_max_lead_ms"`
 	// AudioPacerSnapOnPast, when true, snaps the emission cursor to now if it falls behind
 	// wall clock.
@@ -49,7 +50,8 @@ type ServerConfig struct {
 
 	// VideoPacerInitialLatencyMs is the media pacer startup delay for video. Default 1500ms.
 	VideoPacerInitialLatencyMs int `yaml:"video_pacer_initial_latency_ms"`
-	// VideoPacerMaxLeadMs caps how far ahead of wall clock the video pacer cursor may run. Default 3s.
+	// VideoPacerMaxLeadMs caps how far ahead of wall clock the video pacer cursor may run,
+	// and how long a frame may wait queued before the backlog is drained. Default 3s.
 	VideoPacerMaxLeadMs int `yaml:"video_pacer_max_lead_ms"`
 	// VideoPacerSnapOnPast, when true, snaps the video pacer cursor to now when behind; default false for video.
 	VideoPacerSnapOnPast bool `yaml:"video_pacer_snap_on_past"`
