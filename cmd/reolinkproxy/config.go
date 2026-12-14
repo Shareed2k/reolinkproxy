@@ -38,7 +38,7 @@ type ServerConfig struct {
 	LogPackets    bool   `yaml:"log_packets"`
 
 	// AudioPacerInitialLatencyMs is the media pacer startup delay for audio (wall clock before
-	// the first packet is sent). Default 500ms.
+	// the first packet is sent). Default 1500ms.
 	AudioPacerInitialLatencyMs int `yaml:"audio_pacer_initial_latency_ms"`
 	// AudioPacerMaxLeadMs caps how far ahead of wall clock the audio pacer cursor may run;
 	// if exceeded, the cursor is reset to now. A frame queued longer than this drains the
