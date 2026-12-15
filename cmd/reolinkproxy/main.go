@@ -305,12 +305,14 @@ func setupCameraStreams(
 
 		streamHandler := newRTSPStreamHandler(path)
 		streamHandler.attachServer(serverHandler.server)
+		streamHandler.setStartupGOPCache(camCfg.StartupGOPCache)
 		serverHandler.addStream(path, streamHandler)
 		meta.rtspHandler = streamHandler
 
 		twoWayPath := twoWayPathForStream(path)
 		twoWayHandler := newRTSPStreamHandler(twoWayPath)
 		twoWayHandler.attachServer(serverHandler.server)
+		twoWayHandler.setStartupGOPCache(camCfg.StartupGOPCache)
 		twoWayHandler.setExtraMedias(newBackChannelMedia())
 		streamHandler.addMirror(twoWayHandler)
 		serverHandler.addStream(twoWayPath, twoWayHandler)
@@ -585,12 +587,12 @@ func runStream(
 
 	audio := &audioPublisher{audioPacer: audioPacer}
 
-	emitVideo := func(pkts []*rtp.Packet, continuousUS uint64) {
+	emitVideo := func(pkts []*rtp.Packet, continuousUS uint64, keyframe bool) {
 		if len(pkts) == 0 {
 			return
 		}
 		dur := videoPace.durationForFrame(continuousUS)
-		videoPacer.enqueue(pacedFrame{pkts: pkts, media: videoMedia, duration: dur, ntp: ntpFromMicros(continuousUS)})
+		videoPacer.enqueue(pacedFrame{pkts: pkts, media: videoMedia, duration: dur, ntp: ntpFromMicros(continuousUS), keyframe: keyframe})
 	}
 
 	statsTicker := time.NewTicker(5 * time.Second)
@@ -602,6 +604,7 @@ func runStream(
 		nextPaused, nextReason := pauseCfg.shouldPause(now, handler)
 		if nextPaused != paused || nextReason != pauseReason {
 			if nextPaused {
+				handler.clearStartupCache()
 				log.Printf("stream %s paused: %s", meta.name, nextReason)
 			} else if paused {
 				log.Printf("stream %s resumed", meta.name)
@@ -779,7 +782,7 @@ func runStream(
 					for _, pkt := range pkts {
 						pkt.Timestamp = ts
 					}
-					emitVideo(pkts, continuousUS)
+					emitVideo(pkts, continuousUS, packet.Kind == baichuan.MediaPacketIFrame)
 				}
 
 				videoPackets++

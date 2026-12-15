@@ -93,6 +93,11 @@ type CameraConfig struct {
 	// PacerLatencyMs overrides the server pacer latency for this camera:
 	// "200" for all its streams, or per stream "sub:200" / "main:1500,sub:200".
 	PacerLatencyMs string `yaml:"pacer_latency_ms"`
+	// StartupGOPCache replays the cached GOP to new viewers right after PLAY
+	// so they can decode immediately. Disabled by default because replayed
+	// frames keep their RTP timestamps, which adds up to one GOP of latency
+	// for timestamp-driven players.
+	StartupGOPCache bool `yaml:"startup_gop_cache"`
 }
 
 var (

@@ -30,6 +30,7 @@ cameras:
     # talk_profile: sub
     channel: 0
     rtsp_path: "Camera01/stream"
+    # startup_gop_cache: true # replay cached GOP on PLAY; adds up to one GOP of latency
     # With stream=main,sub: Camera01/stream_main, Camera01/stream_sub
     # With stream=main,sub,extern: also Camera01/stream_extern
     # talk_profile selects which profile gets the clean Camera01/stream alias
