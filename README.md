@@ -232,6 +232,12 @@ bound. Larger drift or camera-counter resets re-anchor the clock, including
 after a camera reconnects. This keeps RTCP sender-report timing aligned with
 timestamp-less audio without requiring a proxy restart.
 
+Timestamp-less audio counts samples on the clock of the video actually sent.
+When it drifts more than 150ms from that clock for a second (lost audio, a
+camera reconnect, an audio clock running off the video clock), it jumps over
+the gap or drops frames to catch up, so clients that sync by RTP timestamps
+(go2rtc, ffmpeg) keep lip sync on long recordings.
+
 ### Latency tuning
 
 The proxy paces media onto RTSP clients to smooth the bursty Baichuan delivery

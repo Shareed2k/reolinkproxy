@@ -382,3 +382,105 @@ func TestAudioNTPForBase(t *testing.T) {
 		}
 	})
 }
+
+func TestVideoClockFollowsSentRTPAcrossWrap(t *testing.T) {
+	t.Parallel()
+
+	var c videoClock
+	if c.timestamp(time.Now()).Valid {
+		t.Fatal("clock without video must not be valid")
+	}
+	start := time.Unix(1_700_000_000, 0)
+	c.update(^uint32(0)-44999, 90000, start)       // 0.5s before the uint32 wrap
+	c.update(45000, 90000, start.Add(time.Second)) // one second of RTP later
+	got := c.timestamp(start.Add(1250 * time.Millisecond))
+	want := mediaTimestamp{Microseconds: uint64(start.UnixMicro()) + 1_250_000, Valid: true}
+	if got != want {
+		t.Fatalf("timestamp() = %+v, want %+v", got, want)
+	}
+}
+
+func TestAudioFrameTimestamp(t *testing.T) {
+	t.Parallel()
+
+	const rate, dur = 16000, 1024 // 64ms AAC frames
+	start := uint64(time.Unix(1_700_000_000, 0).UnixMicro())
+	ref := func(us uint64) mediaTimestamp { return mediaTimestamp{Microseconds: us, Valid: true} }
+	// send mimics processAAC: the video clock reads at frame arrival (its end).
+	send := func(p *audioPublisher, us uint64) (uint32, bool) {
+		ts, ok := p.frameTimestamp(ref(us), rate, dur)
+		if ok {
+			p.nextTimestamp = ts + dur
+		}
+		return ts, ok
+	}
+	drift := func(p *audioPublisher, us uint64) time.Duration {
+		return time.Duration(int32(p.nextTimestamp-rtpTimestampForClock(us, rate))) * time.Second / rate
+	}
+
+	t.Run("authoritative timestamps are used as is", func(t *testing.T) {
+		t.Parallel()
+		p := &audioPublisher{nextTimestamp: 5}
+		ts, ok := p.frameTimestamp(mediaTimestamp{Microseconds: start, Valid: true, Authoritative: true}, rate, dur)
+		if want := rtpTimestampForClock(start, rate); !ok || ts != want {
+			t.Fatalf("frameTimestamp() = %d,%t want %d,true", ts, ok, want)
+		}
+	})
+
+	t.Run("first frame starts on the video clock, then counts samples", func(t *testing.T) {
+		t.Parallel()
+		p := &audioPublisher{}
+		ts, _ := send(p, start)
+		if want := rtpTimestampForClock(start, rate) - dur; ts != want {
+			t.Fatalf("first ts = %d, want %d", ts, want)
+		}
+		// Arrival jitter and a single stalled frame must not move the timeline.
+		for i, jitter := range []int64{40_000, -30_000, 500_000, 0} {
+			next, _ := send(p, uint64(int64(start)+int64(i+1)*64_000+jitter))
+			if want := ts + uint32(i+1)*dur; next != want {
+				t.Fatalf("frame %d ts = %d, want counter %d", i+1, next, want)
+			}
+		}
+	})
+
+	t.Run("lost audio realigns forward after the hold", func(t *testing.T) {
+		t.Parallel()
+		p := &audioPublisher{}
+		send(p, start)
+		// Camera reconnect: ~10s of audio never arrives.
+		us := start + 10_000_000
+		var realigned bool
+		for range 40 {
+			us += 64_000
+			send(p, us)
+			if d := drift(p, us); d > -audioDriftLimit && d < audioDriftLimit {
+				realigned = true
+				break
+			}
+		}
+		if !realigned {
+			t.Fatalf("audio still %v off the video clock", drift(p, us))
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		step uint64 // video clock advance per 64ms audio frame
+	}{
+		{"fast audio clock stays bounded", 50_000},
+		{"slow audio clock stays bounded", 80_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &audioPublisher{}
+			us := start
+			for range 1000 {
+				us += tc.step
+				send(p, us)
+				if d := drift(p, us); d > 600*time.Millisecond || d < -600*time.Millisecond {
+					t.Fatalf("audio drifted %v off the video clock", d)
+				}
+			}
+		})
+	}
+}
