@@ -498,6 +498,8 @@ type audioPublisher struct {
 	timestampGuard rtpTimestampGuard
 	unsupported    bool
 	lateIgnored    bool
+	aligned        bool
+	driftSinceUS   uint64
 
 	// NTP anchor for RTCP Sender Reports: most camera audio packets carry no
 	// timestamp, so their NTP is extrapolated from the last authoritative
@@ -517,7 +519,7 @@ func (p *audioPublisher) ntpForBase(timestamp mediaTimestamp, baseTimestamp uint
 	if sampleRate <= 0 {
 		return time.Time{}
 	}
-	if ntp := ntpFromMicros(timestamp.Microseconds); !ntp.IsZero() {
+	if ntp := ntpFromMicros(timestamp.Microseconds); timestamp.Authoritative && !ntp.IsZero() {
 		p.ntpAnchor = ntp
 		p.ntpAnchorRTP = baseTimestamp
 		p.ntpAnchorAuthoritative = true
@@ -577,8 +579,6 @@ func (p *audioPublisher) processAAC(data []byte, timestamp mediaTimestamp, handl
 		return nil
 	}
 
-	expectedTS, hasExpectedTS := rtpTimestampForMediaTime(timestamp, cfg.SampleRate)
-
 	if !p.ready() {
 		if handler.ready() {
 			if !p.lateIgnored {
@@ -606,10 +606,6 @@ func (p *audioPublisher) processAAC(data []byte, timestamp mediaTimestamp, handl
 			Formats: []format.Format{audioFormat},
 		}
 		p.aacEncoder = encoder
-		p.nextTimestamp = 0
-		if hasExpectedTS {
-			p.nextTimestamp = expectedTS
-		}
 		meta.setAudioAAC(cfg.SampleRate, int(cfg.ChannelConfig))
 
 		log.Printf("audio configured codec=AAC sample_rate=%d channels=%d", cfg.SampleRate, cfg.ChannelConfig)
@@ -619,18 +615,18 @@ func (p *audioPublisher) processAAC(data []byte, timestamp mediaTimestamp, handl
 		return nil
 	}
 	if !publish {
+		p.aligned = false
 		return nil
 	}
 
+	duration := uint32(len(aus)) * mpeg4audio.SamplesPerAccessUnit //#nosec G115
+	baseTimestamp, ok := p.frameTimestamp(timestamp, cfg.SampleRate, duration)
+	if !ok {
+		return nil
+	}
 	pkts, err := p.aacEncoder.Encode(aus)
 	if err != nil {
 		return fmt.Errorf("encode AAC RTP: %w", err)
-	}
-
-	duration := uint32(len(aus)) * mpeg4audio.SamplesPerAccessUnit //#nosec G115
-	baseTimestamp := p.nextTimestamp
-	if timestamp.Authoritative && hasExpectedTS {
-		baseTimestamp = expectedTS
 	}
 	baseTimestamp = p.timestampGuard.applyBaseToPackets(pkts, baseTimestamp, duration)
 	for _, pkt := range pkts {
@@ -654,8 +650,6 @@ func (p *audioPublisher) processADPCM(data []byte, timestamp mediaTimestamp, han
 
 	sampleRate := 8000 // Reolink usually sends ADPCM at 8kHz
 	channelCount := 1
-
-	expectedTS, hasExpectedTS := rtpTimestampForMediaTime(timestamp, sampleRate)
 
 	if !p.ready() {
 		if handler.ready() {
@@ -683,10 +677,6 @@ func (p *audioPublisher) processADPCM(data []byte, timestamp mediaTimestamp, han
 			Formats: []format.Format{audioFormat},
 		}
 		p.g711Encoder = encoder
-		p.nextTimestamp = 0
-		if hasExpectedTS {
-			p.nextTimestamp = expectedTS
-		}
 		meta.setAudioG711(sampleRate, channelCount)
 
 		log.Printf("audio configured codec=PCMA sample_rate=%d channels=%d", sampleRate, channelCount)
@@ -696,18 +686,18 @@ func (p *audioPublisher) processADPCM(data []byte, timestamp mediaTimestamp, han
 		return nil
 	}
 	if !publish {
+		p.aligned = false
 		return nil
 	}
 
+	duration := uint32(len(pcm)) //#nosec G115
+	baseTimestamp, ok := p.frameTimestamp(timestamp, sampleRate, duration)
+	if !ok {
+		return nil
+	}
 	pkts, err := p.g711Encoder.Encode(pcma)
 	if err != nil {
 		return fmt.Errorf("encode G711 RTP: %w", err)
-	}
-
-	duration := uint32(len(pcm)) //#nosec G115
-	baseTimestamp := p.nextTimestamp
-	if timestamp.Authoritative && hasExpectedTS {
-		baseTimestamp = expectedTS
 	}
 	baseTimestamp = p.timestampGuard.applyBaseToPackets(pkts, baseTimestamp, duration)
 	for _, pkt := range pkts {
@@ -919,4 +909,82 @@ func rtpTimestampForMediaTime(timestamp mediaTimestamp, clockRate int) (uint32, 
 		return 0, false
 	}
 	return rtpTimestampForClock(timestamp.Microseconds, clockRate), true
+}
+
+// Timestamp-less audio may drift audioDriftLimit off the video clock before
+// its RTP timeline is realigned, and the drift must persist for
+// audioDriftHold first, so a delivery stall is not mistaken for lost audio.
+const (
+	audioDriftLimit = 150 * time.Millisecond
+	audioDriftHold  = time.Second
+)
+
+// videoClock follows the RTP timestamps actually sent for video as an
+// unwrapped microsecond clock, extrapolated by wall time since the last
+// frame: the timeline RTP-synced clients line audio up against.
+type videoClock struct {
+	baseUS int64
+	ticks  int64
+	last   uint32
+	rate   int64
+	at     time.Time
+}
+
+func (c *videoClock) update(ts uint32, rate int, at time.Time) {
+	if c.rate == 0 {
+		c.baseUS = at.UnixMicro()
+	} else {
+		c.ticks += int64(int32(ts - c.last)) //#nosec G115
+	}
+	c.last, c.rate, c.at = ts, int64(rate), at
+}
+
+func (c *videoClock) timestamp(now time.Time) mediaTimestamp {
+	if c.rate == 0 {
+		return mediaTimestamp{}
+	}
+	return mediaTimestamp{Microseconds: uint64(c.baseUS + c.ticks*1_000_000/c.rate + now.Sub(c.at).Microseconds()), Valid: true} //#nosec G115
+}
+
+// frameTimestamp returns the RTP timestamp of the next audio frame, or false
+// to drop it. Authoritative camera timestamps are used as is. Timestamp-less
+// audio counts samples, and a bare count never notices lost frames,
+// reconnect gaps or an audio clock running off the video clock: clients that
+// sync by RTP (go2rtc, ffmpeg without RTCP) would play it ever further out of
+// sync. So the count starts on the video clock (a non-authoritative
+// timestamp) and, once it has drifted past audioDriftLimit for
+// audioDriftHold, jumps forward over lost audio or drops frames while ahead.
+func (p *audioPublisher) frameTimestamp(timestamp mediaTimestamp, sampleRate int, duration uint32) (uint32, bool) {
+	expected, ok := rtpTimestampForMediaTime(timestamp, sampleRate)
+	switch {
+	case !ok:
+		return p.nextTimestamp, true
+	case timestamp.Authoritative:
+		return expected, true
+	}
+	expected -= duration // the video clock reads at arrival, the frame's end
+	if !p.aligned {
+		p.aligned = true
+		p.driftSinceUS = 0
+		return expected, true
+	}
+
+	drift := int32(p.nextTimestamp - expected) //#nosec G115
+	limit := int32(int64(sampleRate) * int64(audioDriftLimit) / int64(time.Second))
+	if drift >= -limit && drift <= limit {
+		p.driftSinceUS = 0
+		return p.nextTimestamp, true
+	}
+	if p.driftSinceUS == 0 {
+		p.driftSinceUS = timestamp.Microseconds
+	}
+	if timestamp.Microseconds-p.driftSinceUS < uint64(audioDriftHold.Microseconds()) {
+		return p.nextTimestamp, true
+	}
+	if drift > 0 {
+		return 0, false
+	}
+	log.Printf("audio realigned to video clock after %v drift", time.Duration(drift)*time.Second/time.Duration(sampleRate))
+	p.driftSinceUS = 0
+	return expected, true
 }
