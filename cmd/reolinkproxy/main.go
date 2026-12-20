@@ -560,12 +560,6 @@ func runStream(
 		Control: "trackID=0",
 	}
 
-	// The audio-decision window opens with the first media packet, not process
-	// start: slow connects (UID discovery, battery wake) would otherwise burn
-	// the whole window before any packet arrives and publish streams
-	// video-only even though the camera sends audio moments later.
-	var startupDeadline time.Time
-
 	var videoPace videoPaceState
 	videoPacer := &mediaPacer{
 		ch:             make(chan pacedFrame, 400),
@@ -628,9 +622,6 @@ func runStream(
 				return
 			}
 			lastPacketAt = time.Now()
-			if startupDeadline.IsZero() {
-				startupDeadline = lastPacketAt.Add(2 * time.Second)
-			}
 
 			switch packet.Kind {
 			case baichuan.MediaPacketInfoV1, baichuan.MediaPacketInfoV2:
@@ -738,7 +729,7 @@ func runStream(
 						}
 						continue
 					}
-					if audio.awaitingStartupDecision(startupDeadline) {
+					if audio.awaitingStartupDecision(lastPacketAt) {
 						continue
 					}
 
