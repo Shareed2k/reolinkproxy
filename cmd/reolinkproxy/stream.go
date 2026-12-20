@@ -498,6 +498,7 @@ type audioPublisher struct {
 	timestampGuard rtpTimestampGuard
 	unsupported    bool
 	lateIgnored    bool
+	startupUntil   time.Time
 
 	// NTP anchor for RTCP Sender Reports: most camera audio packets carry no
 	// timestamp, so their NTP is extrapolated from the last authoritative
@@ -558,8 +559,18 @@ func (p *audioPublisher) mediaDescription() *description.Media {
 	return p.media
 }
 
-func (p *audioPublisher) awaitingStartupDecision(deadline time.Time) bool {
-	return !p.ready() && !p.unsupported && time.Now().Before(deadline)
+// awaitingStartupDecision holds back the RTSP path for up to 2s after the
+// first exposable video frame (now) so audio can join the SDP. The window
+// opens here, not at the first packet: some cameras (E1) send info packets
+// seconds before their first keyframe and their audio only with it.
+func (p *audioPublisher) awaitingStartupDecision(now time.Time) bool {
+	if p.ready() || p.unsupported {
+		return false
+	}
+	if p.startupUntil.IsZero() {
+		p.startupUntil = now.Add(2 * time.Second)
+	}
+	return now.Before(p.startupUntil)
 }
 
 func (p *audioPublisher) markUnsupported(reason string) {
