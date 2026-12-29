@@ -484,3 +484,18 @@ func TestAudioFrameTimestamp(t *testing.T) {
 		})
 	}
 }
+
+// The audio wait must start at the first exposable video frame: an E1 sends
+// info packets ~4.5s before its first keyframe and its audio with that keyframe.
+func TestAudioStartupWaitStartsAtFirstExposableFrame(t *testing.T) {
+	p := &audioPublisher{}
+	start := time.Now().Add(10 * time.Second) // first keyframe, long after the first packet
+	for _, c := range []struct {
+		at   time.Duration
+		want bool
+	}{{0, true}, {time.Second, true}, {2 * time.Second, false}} {
+		if got := p.awaitingStartupDecision(start.Add(c.at)); got != c.want {
+			t.Fatalf("awaitingStartupDecision(+%v) = %t, want %t", c.at, got, c.want)
+		}
+	}
+}
