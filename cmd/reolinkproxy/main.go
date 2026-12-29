@@ -550,6 +550,7 @@ func runStream(
 		frameCount       int
 		streamTimestamps timestampUnwrapper
 		videoRTP         rtpTimestampGuard
+		videoSent        videoClock
 
 		codecMismatchLogged bool
 		resumeNeedsKeyframe bool
@@ -770,6 +771,7 @@ func runStream(
 				default:
 					resumeNeedsKeyframe = false
 					ts := videoRTP.next(rawVideoRTP)
+					videoSent.update(ts, clockRate, lastVideoAt)
 					for _, pkt := range pkts {
 						pkt.Timestamp = ts
 					}
@@ -788,6 +790,9 @@ func runStream(
 			case baichuan.MediaPacketAAC:
 				audioPackets++
 				timestamp := audioTimestampForPacket(packet, &streamTimestamps)
+				if !timestamp.Valid {
+					timestamp = videoSent.timestamp(lastPacketAt)
+				}
 				if err := audio.processAAC(packet.Data, timestamp, handler, meta, !updatePauseState(time.Now())); err != nil {
 					log.Printf("stream %s audio publish error: %v", meta.name, err)
 				}
@@ -795,6 +800,9 @@ func runStream(
 			case baichuan.MediaPacketADPCM:
 				audioPackets++
 				timestamp := audioTimestampForPacket(packet, &streamTimestamps)
+				if !timestamp.Valid {
+					timestamp = videoSent.timestamp(lastPacketAt)
+				}
 				if err := audio.processADPCM(packet.Data, timestamp, handler, meta, !updatePauseState(time.Now())); err != nil {
 					log.Printf("stream %s audio adpcm publish error: %v", meta.name, err)
 				}
